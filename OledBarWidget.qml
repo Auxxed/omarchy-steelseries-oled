@@ -16,10 +16,33 @@ BarWidget {
 
   property var panelItem: null
 
-  function open() { if (panelItem) panelItem.open() }
-  function close() { if (panelItem) panelItem.close() }
-  function toggle() { if (panelItem) panelItem.toggle() }
+  function open() {
+    if (panelItem) panelItem.open()
+    else root.requestPanel(true)
+  }
+  function close() {
+    root.pendingOpen = false
+    if (panelItem) panelItem.close()
+  }
+  function toggle() {
+    if (panelItem) panelItem.toggle()
+    else root.requestPanel(!root.pendingOpen)
+  }
   function closeForPopoutSwitch() { if (panelItem) panelItem.closeForPopoutSwitch() }
+
+  // The panel is built the first time it's opened, not at startup: its tree
+  // is most of this plugin's memory, and there's a bar (so a copy) per
+  // monitor. Nothing needs it while it's closed; the OLED itself, its IPC
+  // and its settings all live in Service.qml, and the panel's animations
+  // wait on `opened`. Once built it stays, so reopening is instant. An open
+  // or toggle asked for before it exists waits in pendingOpen and is carried
+  // out in onLoaded, so the first click opens it in one go.
+  property bool pendingOpen: false
+
+  function requestPanel(wanted) {
+    root.pendingOpen = wanted
+    if (wanted) panelLoader.active = true
+  }
 
   function injectPanel() {
     var target = panelLoader.item
@@ -39,12 +62,17 @@ BarWidget {
 
   Loader {
     id: panelLoader
-    active: true
+    active: false
     source: Qt.resolvedUrl("OledPanel.qml")
     visible: false
     onLoaded: {
       root.injectPanel()
       Qt.callLater(root.injectPanel)
+      var panel = panelLoader.item
+      if (root.pendingOpen) {
+        root.pendingOpen = false
+        panel.open()
+      }
     }
   }
 

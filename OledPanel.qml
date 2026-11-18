@@ -212,6 +212,9 @@ Panel {
                   cache: true
                   smooth: false
                   playing: true
+                  // Closed, the panel's window is hidden but the GIF would
+                  // go on decoding frames; it picks up again on open.
+                  paused: !root.opened
                   // Every custom/text render writes a uniquely-numbered preview
                   // file (apply.py's preview_paths()) instead of overwriting one
                   // fixed name, so this URL is only ever equal to a previous one
