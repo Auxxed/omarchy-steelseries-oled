@@ -47,6 +47,7 @@ import urllib.request
 from urllib.parse import urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.dont_write_bytecode = True
 # make_gif sits beside this file; -I keeps the script's folder off sys.path.
 sys.path.insert(0, HERE)
 

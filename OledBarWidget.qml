@@ -15,6 +15,7 @@ BarWidget {
   readonly property bool popoutSwitchClosing: panelItem ? panelItem.popoutSwitchClosing === true : false
 
   property var panelItem: null
+  property bool destroying: false
 
   function open() {
     if (panelItem) panelItem.open()
@@ -67,7 +68,7 @@ BarWidget {
     visible: false
     onLoaded: {
       root.injectPanel()
-      Qt.callLater(root.injectPanel)
+      Qt.callLater(function() { if (root && !root.destroying) root.injectPanel() })
       var panel = panelLoader.item
       if (root.pendingOpen) {
         root.pendingOpen = false
@@ -89,12 +90,19 @@ BarWidget {
   }
 
   Timer {
+    id: ipcTimer
     interval: 1500
-    running: true
+    running: !root.destroying
     onTriggered: {
+      if (!root || root.destroying) return
       var items = root.bar && typeof root.bar.moduleWidgets === "function" ? root.bar.moduleWidgets(root.moduleName) : null
       root.ipcOwner = !items || !items.length || items[0] === root
     }
+  }
+
+  Component.onDestruction: {
+    destroying = true
+    ipcTimer.stop()
   }
 
   IpcHandler {

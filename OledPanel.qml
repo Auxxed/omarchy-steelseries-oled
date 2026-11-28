@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Panel {
@@ -15,7 +16,7 @@ Panel {
   readonly property bool on: ready && oled.enabled
   readonly property bool live: ready && oled.looping
   readonly property bool asleep: on && oled.sleeping
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dim: Qt.darker(foreground, 1.45)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property bool canOpen: bar !== null && anchorItem !== null
@@ -72,6 +73,9 @@ Panel {
   onOpenedChanged: {
     if (opened) tab = tabForPreset()
     if (ready) oled.previewWanted = opened
+  }
+  Component.onDestruction: {
+    if (ready && opened) oled.previewWanted = false
   }
 
   function open() {
@@ -174,15 +178,15 @@ Panel {
               radius: bezel.radius + Style.space(3)
               color: "transparent"
               border.width: Style.space(2)
-              border.color: Color.accent
+              border.color: Commons.Color.accent
               opacity: 0
               visible: root.live
 
               SequentialAnimation on opacity {
-                running: root.live && root.opened
+                running: root.live && root.opened && Style.duration(1600) > 0
                 loops: Animation.Infinite
-                NumberAnimation { from: 0.08; to: 0.45; duration: 1600; easing.type: Easing.InOutSine }
-                NumberAnimation { from: 0.45; to: 0.08; duration: 1600; easing.type: Easing.InOutSine }
+                NumberAnimation { from: 0.08; to: 0.45; duration: Style.duration(1600); easing.type: Easing.InOutSine }
+                NumberAnimation { from: 0.45; to: 0.08; duration: Style.duration(1600); easing.type: Easing.InOutSine }
               }
             }
 
@@ -229,7 +233,7 @@ Panel {
                   }
                   onStatusChanged: if (status === AnimatedImage.Ready) playing = true
 
-                  Behavior on opacity { NumberAnimation { duration: 220 } }
+                  Behavior on opacity { NumberAnimation { duration: Style.duration(220) } }
                 }
 
                 // The drawing, run-length filled per row so a full repaint is
@@ -335,7 +339,7 @@ Panel {
                   height: width
                   color: "transparent"
                   border.width: 1
-                  border.color: Color.accent
+                  border.color: Commons.Color.accent
                 }
 
                 // Dot-matrix grid: a hairline between every OLED pixel.
@@ -390,14 +394,14 @@ Panel {
                     width: Style.space(6)
                     height: width
                     radius: width / 2
-                    color: root.live ? Color.accent : (root.ready && root.oled.needsUdev ? Color.urgent : Util.alpha("#ffffff", 0.35))
+                    color: root.live ? Commons.Color.accent : (root.ready && root.oled.needsUdev ? Commons.Color.urgent : Util.alpha("#ffffff", 0.35))
 
                     SequentialAnimation on opacity {
-                      running: root.live && root.opened
+                      running: root.live && root.opened && Style.duration(700) > 0
                       loops: Animation.Infinite
                       onRunningChanged: if (!running) liveDot.opacity = 1
-                      NumberAnimation { to: 0.25; duration: 700 }
-                      NumberAnimation { to: 1; duration: 700 }
+                      NumberAnimation { to: 0.25; duration: Style.duration(700) }
+                      NumberAnimation { to: 1; duration: Style.duration(700) }
                     }
                   }
 
@@ -498,7 +502,7 @@ Panel {
                 running: false
                 from: 0
                 to: 360
-                duration: 450
+                duration: Style.duration(450)
                 easing.type: Easing.OutBack
               }
             }
@@ -1208,7 +1212,7 @@ Panel {
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
             text: root.ready ? root.oled.lastError : ""
-            color: Color.urgent
+            color: Commons.Color.urgent
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
           }

@@ -394,7 +394,7 @@ Item {
   // apply.py always runs isolated (-I): no PYTHON* variables, no user
   // site-packages, nothing imported from the working directory.
   function helperCommand(args) {
-    return ["/usr/bin/python3", "-I", "-u", helper].concat(args)
+    return ["/usr/bin/python3", "-I", "-B", "-u", helper].concat(args)
   }
 
   function watchCommand() {
@@ -476,10 +476,11 @@ Item {
   // MPRIS positions only move when asked, so the bar along the bottom of
   // the screen is nudged once a second while something plays.
   Timer {
+    id: mediaTimer
     interval: 1000
     repeat: true
-    running: root.infoMode === "media" && !!root.mediaPlayer && root.mediaPlayer.isPlaying
-    onTriggered: root.mediaPlayer.positionChanged()
+    running: !root.stopping && root.infoMode === "media" && !!root.mediaPlayer && root.mediaPlayer.isPlaying
+    onTriggered: if (root && !root.stopping && root.mediaPlayer) root.mediaPlayer.positionChanged()
   }
 
   function streamStarted() {
@@ -1448,6 +1449,7 @@ Item {
       stdinEnabled = false
     }
     onExited: function(code) {
+      if (!root || root.stopping) return
       stdinEnabled = true
       if (code !== 0) root.lastError = "Could not save the OLED settings"
       if (root.settingsDirty) {
@@ -1466,9 +1468,10 @@ Item {
     command: root.helperCommand(["--have", "--out-dir", root.customDir])
     stdout: SplitParser {
       splitMarker: ""
-      onRead: function(chunk) { root.collect(haveProcess, chunk) }
+      onRead: function(chunk) { if (root && !root.stopping) root.collect(haveProcess, chunk) }
     }
     onExited: function(code) {
+      if (!root || root.stopping) return
       var msg = null
       try { msg = JSON.parse(root.takeOutput(haveProcess)) } catch (e) {}
       if (!msg || typeof msg !== "object") return
@@ -1484,9 +1487,10 @@ Item {
     command: root.helperCommand(["--read-drawing", "--out-dir", root.customDir])
     stdout: SplitParser {
       splitMarker: ""
-      onRead: function(chunk) { root.collect(drawReader, chunk) }
+      onRead: function(chunk) { if (root && !root.stopping) root.collect(drawReader, chunk) }
     }
     onExited: function(code) {
+      if (!root || root.stopping) return
       var pix = code === 0 ? root.hexToPixels(root.takeOutput(drawReader)) : null
       if (!pix) return
       root.drawPixels = pix
@@ -1505,6 +1509,7 @@ Item {
       stdinEnabled = false
     }
     onExited: {
+      if (!root || root.stopping) return
       stdinEnabled = true
       if (pending !== root.pixelsToHex(root.drawPixels)) drawPersistTimer.restart()
     }
@@ -1516,6 +1521,7 @@ Item {
     interval: 800
     repeat: false
     onTriggered: {
+      if (!root || root.stopping) return
       if (drawWriter.running) {
         restart()
         return
@@ -1530,7 +1536,7 @@ Item {
     id: drawRenderTimer
     interval: 600
     repeat: false
-    onTriggered: root.renderDrawing()
+    onTriggered: if (root && !root.stopping) root.renderDrawing()
   }
 
   Process {
@@ -1541,12 +1547,13 @@ Item {
     property string errBuf: ""
     stdout: SplitParser {
       splitMarker: ""
-      onRead: function(chunk) { root.collect(drawRenderProcess, chunk) }
+      onRead: function(chunk) { if (root && !root.stopping) root.collect(drawRenderProcess, chunk) }
     }
     stderr: SplitParser {
-      onRead: function(line) { if (drawRenderProcess.errBuf.length < 400) drawRenderProcess.errBuf += String(line || "") + " " }
+      onRead: function(line) { if (root && !root.stopping && drawRenderProcess.errBuf.length < 400) drawRenderProcess.errBuf += String(line || "") + " " }
     }
     onExited: function(code) {
+      if (!root || root.stopping) return
       root.drawRenderBusy = false
       var out = root.takeOutput(drawRenderProcess)
       var err = drawRenderProcess.errBuf.trim()
@@ -1578,6 +1585,7 @@ Item {
     interval: 40
     repeat: false
     onTriggered: {
+      if (!root || root.stopping) return
       if (root.isDraw && !root.drawAnimated) root.sendToStream(root.pixelsToHex(root.drawPixels))
       drawPersistTimer.restart()
     }
@@ -1590,9 +1598,10 @@ Item {
     property bool overflow: false
     stdout: SplitParser {
       splitMarker: ""
-      onRead: function(chunk) { root.collect(drawFromProcess, chunk) }
+      onRead: function(chunk) { if (root && !root.stopping) root.collect(drawFromProcess, chunk) }
     }
     onExited: function(code) {
+      if (!root || root.stopping) return
       root.drawFromBusy = false
       var out = root.takeOutput(drawFromProcess)
       var pix = code === 0 ? root.hexToPixels(out) : null
@@ -1611,30 +1620,31 @@ Item {
     id: saveTimer
     interval: 200
     repeat: false
-    onTriggered: root.flushSettings()
+    onTriggered: if (root && !root.stopping) root.flushSettings()
   }
 
   Timer {
     id: thresholdTimer
     interval: 350
     repeat: false
-    onTriggered: if (root.isCustom) root.reimportSaved()
+    onTriggered: if (root && !root.stopping && root.isCustom) root.reimportSaved()
   }
 
   Process {
     id: watchProcess
     running: false
     stdinEnabled: true
-    onStarted: root.streamStarted()
+    onStarted: if (root && !root.stopping) root.streamStarted()
     stdout: SplitParser {
-      onRead: function(value) { root.handleLine(value) }
+      onRead: function(value) { if (root && !root.stopping) root.handleLine(value) }
     }
     stderr: SplitParser {
       onRead: function(value) {
-        if (value && root.enabled) root.lastError = String(value).slice(0, 200)
+        if (root && !root.stopping && value && root.enabled) root.lastError = String(value).slice(0, 200)
       }
     }
     onExited: {
+      if (!root || root.stopping) return
       if (root.restartQueued) root.launchWatch()
       else if (root.releaseQueued) root.runRelease()
       else if (root.peakActive) {
@@ -1644,7 +1654,7 @@ Item {
         root.peakActive = false
         root.startWatch()
       }
-      else if (!root.stopping && root.enabled && !root.sleeping) {
+      else if (root.enabled && !root.sleeping) {
         // apply.py waits for the keyboard itself, so an exit here is a crash.
         // One that keeps crashing within a minute waits twice as long each
         // time (5 s up to 5 min) instead of respawning every 5 s forever.
@@ -1664,7 +1674,7 @@ Item {
 
   Connections {
     target: Hyprland
-    function onRawEvent(event) { root.handleHyprlandEvent(event) }
+    function onRawEvent(event) { if (root && !root.stopping) root.handleHyprlandEvent(event) }
   }
 
   Process {
@@ -1679,9 +1689,10 @@ Item {
     property bool overflow: false
     stdout: SplitParser {
       splitMarker: ""
-      onRead: function(chunk) { root.collect(pickProcess, chunk) }
+      onRead: function(chunk) { if (root && !root.stopping) root.collect(pickProcess, chunk) }
     }
     onExited: function(code) {
+      if (!root || root.stopping) return
       root.pickBusy = false
       var path = root.takeOutput(pickProcess).trim()
       if (code === 0 && path !== "" && path.indexOf("\n") < 0) root.importImage(path)
@@ -1696,12 +1707,13 @@ Item {
     property string errBuf: ""
     stdout: SplitParser {
       splitMarker: ""
-      onRead: function(chunk) { root.collect(importProcess, chunk) }
+      onRead: function(chunk) { if (root && !root.stopping) root.collect(importProcess, chunk) }
     }
     stderr: SplitParser {
-      onRead: function(line) { if (importProcess.errBuf.length < 400) importProcess.errBuf += String(line || "") + " " }
+      onRead: function(line) { if (root && !root.stopping && importProcess.errBuf.length < 400) importProcess.errBuf += String(line || "") + " " }
     }
     onExited: function(code) {
+      if (!root || root.stopping) return
       root.importBusy = false
       root.renderingTextStyle = ""
       var out = root.takeOutput(importProcess)
@@ -1755,6 +1767,7 @@ Item {
   Process {
     id: udevProcess
     onExited: function(code) {
+      if (!root || root.stopping) return
       root.udevBusy = false
       if (code === 0) {
         root.lastError = ""
@@ -1769,7 +1782,7 @@ Item {
     property real startedAt: 0
     interval: 5000
     repeat: false
-    onTriggered: root.startWatch()
+    onTriggered: if (root && !root.stopping) root.startWatch()
   }
 
   IpcHandler {
@@ -1827,8 +1840,17 @@ Item {
 
   Component.onDestruction: {
     stopping = true
-    restartTimer.stop()
+    restartQueued = false
+    releaseQueued = false
+    settingsDirty = false
+    drawRenderQueued = false
+    mediaTimer.stop()
+    drawPersistTimer.stop()
+    drawRenderTimer.stop()
+    drawSaveTimer.stop()
     saveTimer.stop()
+    thresholdTimer.stop()
+    restartTimer.stop()
     watchProcess.running = false
     if (pluginDir !== "" && !restProcess.running) {
       restProcess.command = restCommand()

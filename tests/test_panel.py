@@ -13,7 +13,10 @@ closed: the OLED, its IPC and its settings live in Service.qml.
 
 import pathlib
 import re
+import sys
 import unittest
+
+sys.dont_write_bytecode = True
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BAR = (ROOT / "OledBarWidget.qml").read_text()

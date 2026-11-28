@@ -9,7 +9,10 @@ no invisible characters, a valid manifest.
 import json
 import pathlib
 import re
+import sys
 import unittest
+
+sys.dont_write_bytecode = True
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SKIP = {".git", "__pycache__", "node_modules"}
@@ -100,6 +103,24 @@ class Hardening(unittest.TestCase):
                 if INVISIBLE.search(line):
                     found.append(f"{path.relative_to(ROOT)}:{n}")
         self.assertEqual(found, [], "write glyphs and controls as escapes")
+
+    def test_no_bare_color_singleton(self):
+        hits = []
+        for path in sources(".qml"):
+            text = path.read_text()
+            for match in re.finditer(r"(?<![\w.])Color\.[a-z]", text):
+                line = text.count("\n", 0, match.start()) + 1
+                hits.append(f"{path.relative_to(ROOT)}:{line}")
+        self.assertEqual(hits, [], "use Commons.Color.* (bare Color is undefined on Qt 6.12+)")
+
+    def test_animations_use_style_duration(self):
+        hits = []
+        for path in sources(".qml"):
+            text = path.read_text()
+            for match in re.finditer(r"\bduration:\s*\d+", text):
+                line = text.count("\n", 0, match.start()) + 1
+                hits.append(f"{path.relative_to(ROOT)}:{line}")
+        self.assertEqual(hits, [], "wrap animation durations in Style.duration(...)")
 
     def test_manifest(self):
         manifest = json.loads((ROOT / "manifest.json").read_text())

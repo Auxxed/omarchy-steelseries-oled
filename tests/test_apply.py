@@ -7,10 +7,12 @@ and the state lives in a throwaway XDG_STATE_HOME.
     python3 -I tests/test_apply.py
 """
 
+import atexit
 import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import socket
 import struct
 import subprocess
@@ -20,8 +22,11 @@ import threading
 import time
 import unittest
 
+sys.dont_write_bytecode = True
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 STATE = tempfile.mkdtemp(prefix="oled-state-")
+atexit.register(shutil.rmtree, STATE, ignore_errors=True)
 os.environ["XDG_STATE_HOME"] = STATE
 
 spec = importlib.util.spec_from_file_location("apply", ROOT / "apply.py")
