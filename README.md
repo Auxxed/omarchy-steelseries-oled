@@ -1,4 +1,29 @@
-# SteelSeries OLED
+# SteelSeries Apex OLED for Linux
+
+**Open-source Linux driver & bar panel for the 128×40 OLED on SteelSeries Apex Pro, Apex 7, and Apex 5 keyboards (full-size & TKL) — no SteelSeries GG or Windows required.**
+
+Website: **https://auxxed.github.io/omarchy-steelseries-oled/**
+
+Works on **any Linux distro** (Arch, Ubuntu, Fedora, Hyprland, Sway, GNOME, KDE) as a standalone CLI + optional systemd user service (`install-standalone.sh`), AND as a full interactive bar widget & pixel-exact preview panel for [Omarchy](https://omarchy.org/).
+
+### Key Use Cases
+- **Replace SteelSeries GG on Linux** — Drive your Apex OLED directly over `hidraw` with Python's standard library, auto-reconnecting cleanly when you unplug/replug or wake from suspend.
+- **Glanceable Live Info on Your Keyboard** — Stream a live clock & date, CPU/RAM/temperature meters, or MPRIS Now Playing track titles (`--watch --info clock|system|media`).
+- **Custom GIFs, Text & 37 Screensaver Effects** — Import any GIF/PNG/JPG with contrast & speed controls, render typed banners in **Omarchy Block**, sketch custom 1-bit pixel art, or pipe live frames from your own scripts (`--live -`).
+
+### Standalone Linux Quick Start (No Omarchy Needed)
+
+```bash
+git clone https://github.com/Auxxed/omarchy-steelseries-oled.git
+cd omarchy-steelseries-oled
+sudo ./install-udev.sh              # one-time udev rule for non-root HID access
+./install-standalone.sh             # installs ~/.local/bin/steelseries-oled
+
+steelseries-oled --watch --info clock   # or: system | media
+./install-standalone.sh --service clock # optional always-on systemd user service
+```
+
+---
 
 Omarchy plugin for the OLED on a SteelSeries Apex keyboard: the official
 **OMARCHY** wordmark by default, or a 3D spin/waves/static cycle of it, the

@@ -1841,6 +1841,22 @@ def main() -> None:
     # Everything this writes (state, previews, magick's output) is private.
     os.umask(0o077)
     raw = sys.argv[1:]
+    if "-h" in raw or "--help" in raw:
+        print(
+            "SteelSeries Apex OLED driver for Linux (128x40 HID, zero SteelSeries GG)\n"
+            "\n"
+            "Usage:\n"
+            "  apply.py --have                            check if a supported Apex OLED is connected\n"
+            "  apply.py --watch --info clock|system|media live clock, CPU/RAM/temp, or Now Playing\n"
+            "  apply.py --render-text 'HELLO' --style spin render custom text animation\n"
+            "  apply.py --import path/to/anim.gif         convert GIF/PNG/JPG to 128x40 OLED frames\n"
+            "  apply.py --watch [--frames PATH] [--invert] stream frames continuously (survives replug)\n"
+            "  apply.py --once [--frames PATH]            write a single static frame and exit\n"
+            "  apply.py --release                         blank the OLED screen\n"
+            "\n"
+            "Works on any Linux distro with Python 3 + udev rule (sudo ./install-udev.sh)."
+        )
+        return
     flags = {"--invert", "--watch", "--once", "--static", "--release", "--have",
              "--read-settings", "--write-settings", "--read-drawing", "--write-drawing"}
     invert = "--invert" in raw
