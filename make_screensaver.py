@@ -16,6 +16,7 @@ pixel rows, and effect_frames() animates it the same way.
 """
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import select
@@ -23,9 +24,11 @@ import subprocess
 import sys
 import time
 
+sys.dont_write_bytecode = True
+
 TTFX = "/usr/bin/ttfx"
 
-from make_gif import ASSETS, H, W, blank, pack, write_frames_blob, write_gif
+from make_gif import ASSETS, H, PAYLOAD, W, blank, pack, pack_flat, write_frames_blob, write_gif
 
 DEFAULT_INPUT = os.path.expanduser("~/.config/omarchy/branding/screensaver.txt")
 OUT_DIR = os.path.join(ASSETS, "screensaver")
@@ -64,7 +67,7 @@ HOLD_S = 1.5
 LUMA_ON = 0.30
 
 CUP_UP = re.compile(rb"\x1b\[(\d+)A")
-TOKEN = re.compile(r"\x1b\[([0-9;]*)m|\x1b[78]|\x1b\[\?\d+[lh]|(.)", re.S)
+TOKEN = re.compile(r"\x1b\[([0-9;]*)m|\x1b[78]|\x1b\[\?\d+[lh]|(\n)|\r|([^\x1b\n\r]+)")
 
 # Half-block art: which of the cell's two vertical halves are inked.
 HALVES = {" ": (0, 0), "▀": (1, 0), "▄": (0, 1), "█": (1, 1)}
@@ -147,22 +150,34 @@ def split_frames(raw: bytes) -> list[bytes]:
 
 def parse_frame(chunk: bytes, rows: int) -> list[list[tuple[str, float]]]:
     """One painted frame as rows x cells of (char, luma)."""
+    if rows <= 0:
+        return []
     text = chunk.decode("utf-8", errors="replace")
-    grid: list[list[tuple[str, float]]] = [[]]
+    row: list[tuple[str, float]] = []
+    grid: list[list[tuple[str, float]]] = [row]
     luma = 1.0
+    repeat = itertools.repeat
     for m in TOKEN.finditer(text):
-        sgr, ch = m.group(1), m.group(2)
+        run = m.group(3)
+        if run is not None:
+            if len(run) == 1:
+                row.append((run, luma))
+            else:
+                row.extend(zip(run, repeat(luma)))
+            continue
+        sgr = m.group(1)
         if sgr is not None:
-            parts = sgr.split(";")
-            if parts[:2] == ["38", "2"] and len(parts) >= 5:
-                r, g, b = (int(p) for p in parts[2:5])
-                luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
-            elif parts in (["0"], [""]):
+            if sgr == "0" or sgr == "":
                 luma = 1.0
-        elif ch == "\n":
-            grid.append([])
-        elif ch is not None and ch != "\r":
-            grid[-1].append((ch, luma))
+            elif sgr.startswith("38;2;"):
+                parts = sgr.split(";")
+                if len(parts) >= 5 and parts[2] and parts[3] and parts[4]:
+                    luma = (0.2126 * int(parts[2]) + 0.7152 * int(parts[3]) + 0.0722 * int(parts[4])) / 255.0
+        elif m.group(2) is not None:
+            if len(grid) >= rows:
+                break
+            row = []
+            grid.append(row)
     return grid[:rows]
 
 
@@ -178,43 +193,72 @@ def glyph_bits(ch: str) -> int:
     return bits or 0b0110
 
 
+_ONES = [bytes(k) if k == 0 else b"\x01" * k for k in range(W + 1)]
+
+
 def rasterise(grid: list[list[tuple[str, float]]], cols: int, rows: int, top: int = 0) -> bytes:
     """Paint a parsed frame whose first line is cell row `top` of a
     cols x rows grid laid over the panel."""
-    pix = blank()
+    if cols <= 0 or rows <= 0 or top < 0 or top >= rows:
+        return bytes(PAYLOAD)
+    buf = bytearray(W * H)
+    x_spans = [(cx * W // cols, (cx + 1) * W // cols) for cx in range(cols)]
+    halves = HALVES
+    hline = HLINE
+    vline = VLINE
+    luma_on = LUMA_ON
+    ones = _ONES
     for cy, line in enumerate(grid[: rows - top], start=top):
-        y0, y1 = cell_span(cy, rows, H)
-        ymid = (y0 + y1) // 2
+        y0 = cy * H // rows
+        y1 = (cy + 1) * H // rows
+        ymid = (y0 + y1) >> 1
         for cx, (ch, luma) in enumerate(line[:cols]):
-            if ch == " " or luma < LUMA_ON:
+            if ch == " " or luma < luma_on:
                 continue
-            x0, x1 = cell_span(cx, cols, W)
-            if ch in HALVES:
-                top_half, bottom_half = HALVES[ch]
-                spans = ([range(y0, ymid)] if top_half else []) + ([range(ymid, y1)] if bottom_half else [])
-                for ys in spans:
-                    for y in ys:
-                        for x in range(x0, x1):
-                            pix[y][x] = 1
-            elif ch in HLINE or ch in VLINE:
-                if ch in HLINE:
-                    for x in range(x0, x1):
-                        pix[ymid][x] = 1
-                if ch in VLINE:
+            x0, x1 = x_spans[cx]
+            hv = halves.get(ch)
+            if hv is not None:
+                top_half, bottom_half = hv
+                span = x1 - x0
+                if span > 0:
+                    fill = ones[span]
+                    if top_half and bottom_half:
+                        for y in range(y0, y1):
+                            off = y * W + x0
+                            buf[off:off + span] = fill
+                    elif top_half:
+                        for y in range(y0, ymid):
+                            off = y * W + x0
+                            buf[off:off + span] = fill
+                    elif bottom_half:
+                        for y in range(ymid, y1):
+                            off = y * W + x0
+                            buf[off:off + span] = fill
+            elif ch in hline or ch in vline:
+                if ch in hline and x1 > x0:
+                    off = ymid * W + x0
+                    buf[off:off + (x1 - x0)] = ones[x1 - x0]
+                if ch in vline:
                     for y in range(y0, y1):
-                        pix[y][x0] = 1
+                        buf[y * W + x0] = 1
             else:
                 # A cell only two pixels tall can miss every set bit, and
                 # a glyph should never vanish: light its top pixel then.
                 bits = glyph_bits(ch)
-                lit = [y for k, y in enumerate(range(y0, y1)) if bits >> (k % 4) & 1] or [y0]
-                for y in lit:
-                    pix[y][x0] = 1
-    return pack(pix)
+                any_lit = False
+                for k, y in enumerate(range(y0, y1)):
+                    if (bits >> (k & 3)) & 1:
+                        buf[y * W + x0] = 1
+                        any_lit = True
+                if not any_lit:
+                    buf[y0 * W + x0] = 1
+    return pack_flat(buf)
 
 
 def resample_indices(count: int) -> list[int]:
     """Which of `count` captured frames to keep at DELAY_MS."""
+    if count <= 0:
+        return []
     step = (1000.0 / DELAY_MS) / SOURCE_FPS
     n = max(1, min(int(count * step), int(MAX_EFFECT_S * 1000 / DELAY_MS)))
     last = count - 1

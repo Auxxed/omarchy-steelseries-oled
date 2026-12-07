@@ -5,14 +5,22 @@ Stdlib for the frame data. ImageMagick (`magick`) writes the .gif preview.
 """
 from __future__ import annotations
 
+import itertools
 import math
 import os
 import struct
 import subprocess
+import sys
 import tempfile
 
+sys.dont_write_bytecode = True
+
 W, H = 128, 40
+ROW_BYTES = W // 8
 PAYLOAD = W * H // 8
+_BIT_TO_ASCII = bytes([48] + [49] * 255)
+_INVERT_TABLE = bytes(range(255, -1, -1))
+_UNPACK_BYTE = tuple(tuple((b >> s) & 1 for s in range(7, -1, -1)) for b in range(256))
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(HERE, "assets")
 BIN_PATH = os.path.join(ASSETS, "omarchy-oled-128x40.bin")
@@ -42,22 +50,25 @@ LETTERS = [
 
 
 def unpack(data: bytes) -> list[list[int]]:
-    pix = [[0] * W for _ in range(H)]
-    for y in range(H):
-        for x in range(W):
-            i = y * W + x
-            pix[y][x] = (data[i // 8] >> (7 - (i % 8))) & 1
-    return pix
+    if len(data) < PAYLOAD:
+        raise ValueError(f"expected at least {PAYLOAD} bytes, got {len(data)}")
+    lut = _UNPACK_BYTE.__getitem__
+    chain = itertools.chain.from_iterable
+    return [list(chain(map(lut, data[y * ROW_BYTES:(y + 1) * ROW_BYTES]))) for y in range(H)]
+
+
+def pack_flat(buf: bytes | bytearray) -> bytes:
+    if len(buf) != W * H:
+        raise ValueError(f"expected {W * H} pixels, got {len(buf)}")
+    return int(buf.translate(_BIT_TO_ASCII), 2).to_bytes(PAYLOAD, "big")
 
 
 def pack(pix: list[list[int]]) -> bytes:
-    out = bytearray(PAYLOAD)
-    for y in range(H):
-        for x in range(W):
-            if pix[y][x]:
-                i = y * W + x
-                out[i // 8] |= 1 << (7 - (i % 8))
-    return bytes(out)
+    try:
+        flat = b"".join(map(bytes, pix))
+    except ValueError:
+        flat = b"".join(bytes(1 if v else 0 for v in row) for row in pix)
+    return pack_flat(flat)
 
 
 def blank() -> list[list[int]]:
@@ -65,16 +76,22 @@ def blank() -> list[list[int]]:
 
 
 def copy_cols(src: list[list[int]], x0: int, x1: int, dst: list[list[int]]) -> None:
+    lo = max(0, x0)
+    hi = min(W - 1, x1)
+    if lo > hi:
+        return
+    hi1 = hi + 1
     for y in range(H):
-        for x in range(x0, x1 + 1):
-            dst[y][x] = src[y][x]
+        dst[y][lo:hi1] = src[y][lo:hi1]
 
 
 def draw_cursor(pix: list[list[int]], x: int, y0: int = 10, y1: int = 28) -> None:
     x0 = max(0, min(W - 3, x))
-    for y in range(y0, y1 + 1):
-        for dx in range(3):
-            pix[y][x0 + dx] = 1
+    lo = max(0, y0)
+    hi = min(H - 1, y1)
+    bar = [1, 1, 1]
+    for y in range(lo, hi + 1):
+        pix[y][x0:x0 + 3] = bar
 
 
 def segment_letters(pix: list[list[int]]) -> list[tuple[int, int]]:
@@ -112,7 +129,10 @@ def typewriter(
 ) -> list[bytes]:
     frames: list[bytes] = []
     shown = blank()
-    frames.extend([pack(shown)] * 3)
+    blank_packed = pack(shown)
+    frames.extend([blank_packed] * 3)
+    if not letters:
+        return frames
     for i, (x0, x1) in enumerate(letters):
         copy_cols(src, x0, x1, shown)
         with_cursor = clone(shown)
@@ -121,26 +141,27 @@ def typewriter(
         else:
             draw_cursor(with_cursor, letters[-1][1] + 2, *cursor_rows)
         frames.append(pack(with_cursor))
-        frames.append(pack(clone(shown)))
+        frames.append(pack(shown))
     # Two cursor blinks on the finished wordmark.
     cursor = clone(src)
     draw_cursor(cursor, letters[-1][1] + 2, *cursor_rows)
-    frames.extend([pack(cursor), pack(clone(src)), pack(cursor), pack(clone(src))])
+    p_cursor = pack(cursor)
+    p_src = pack(src)
+    frames.extend([p_cursor, p_src, p_cursor, p_src])
     return frames
 
 
 def hold(src: list[list[int]], n: int) -> list[bytes]:
-    return [pack(src)] * n
+    return [pack(src)] * max(0, n)
 
 
 def scanline(src: list[list[int]]) -> list[bytes]:
+    base = pack(src)
     frames: list[bytes] = []
     for y0 in range(0, H, 4):
-        pix = clone(src)
-        for y in range(y0, min(H, y0 + 3)):
-            for x in range(W):
-                pix[y][x] ^= 1
-        frames.append(pack(pix))
+        s = y0 * ROW_BYTES
+        e = min(H, y0 + 3) * ROW_BYTES
+        frames.append(base[:s] + base[s:e].translate(_INVERT_TABLE) + base[e:])
     return frames
 
 
@@ -148,12 +169,10 @@ def wipe_out(src: list[list[int]], steps: int = 12) -> list[bytes]:
     frames: list[bytes] = []
     for i in range(1, steps + 1):
         cut = int(W * i / steps)
-        pix = clone(src)
-        for y in range(H):
-            for x in range(cut):
-                pix[y][x] = 0
+        zeros = [0] * cut
+        pix = [zeros + row[cut:] for row in src]
         frames.append(pack(pix))
-    frames.extend([pack(blank())] * 3)
+    frames.extend([bytes(PAYLOAD)] * 3)
     return frames
 
 
@@ -172,30 +191,44 @@ def blit_letter_spin(
 ) -> None:
     width = x1 - x0 + 1
     cx = (x0 + x1) / 2.0
-    scale = abs(math.cos(theta))
-    back = math.cos(theta) < 0
+    c = math.cos(theta)
+    scale = abs(c)
+    back = c < 0
     sink = int(round((1.0 - scale) * 1.5))
+    y_start = max(0, dy - sink)
+    y_end = min(H, H + dy - sink)
     if scale < 0.14:
         spine = int(round(cx))
-        for y in range(H):
-            sy = y - dy + sink
-            if sy < 0 or sy >= H:
-                continue
-            if any(src[sy][x] for x in range(x0, x1 + 1)):
-                plot(dst, spine, y)
-                plot(dst, spine + (1 if back else -1), y)
+        spine2 = spine + (1 if back else -1)
+        in1 = 0 <= spine < W
+        in2 = 0 <= spine2 < W
+        lo = max(0, x0)
+        hi1 = min(W, x1 + 1)
+        for y in range(y_start, y_end):
+            if any(src[y - dy + sink][lo:hi1]):
+                row = dst[y]
+                if in1:
+                    row[spine] = 1
+                if in2:
+                    row[spine2] = 1
         return
     new_w = max(1, int(round(width * scale)))
-    for y in range(H):
-        sy = y - dy + sink
-        if sy < 0 or sy >= H:
-            continue
-        for i in range(new_w):
-            t = i / max(1, new_w - 1)
-            src_x = int(round(x1 - t * (width - 1) if back else x0 + t * (width - 1)))
-            dst_x = int(round(cx - (new_w - 1) / 2.0 + i))
-            if src[sy][src_x]:
-                plot(dst, dst_x, y)
+    denom = max(1, new_w - 1)
+    half = (new_w - 1) / 2.0
+    w_m1 = width - 1
+    pairs = []
+    for i in range(new_w):
+        t = i / denom
+        src_x = int(round(x1 - t * w_m1 if back else x0 + t * w_m1))
+        dst_x = int(round(cx - half + i))
+        if 0 <= src_x < W and 0 <= dst_x < W:
+            pairs.append((src_x, dst_x))
+    for y in range(y_start, y_end):
+        srow = src[y - dy + sink]
+        drow = dst[y]
+        for sx, dx in pairs:
+            if srow[sx]:
+                drow[dx] = 1
 
 
 def compose_spin(
@@ -239,13 +272,16 @@ def build_spin(src: list[list[int]], letters: list[tuple[int, int]] = LETTERS) -
 def blit_letter_shift(
     src: list[list[int]], x0: int, x1: int, dst: list[list[int]], dy: int
 ) -> None:
-    for y in range(H):
-        sy = y - dy
-        if sy < 0 or sy >= H:
-            continue
-        for x in range(x0, x1 + 1):
-            if src[sy][x]:
-                dst[y][x] = 1
+    lo = max(0, x0)
+    hi1 = min(W, x1 + 1)
+    y_start = max(0, dy)
+    y_end = min(H, H + dy)
+    for y in range(y_start, y_end):
+        srow = src[y - dy]
+        drow = dst[y]
+        for x in range(lo, hi1):
+            if srow[x]:
+                drow[x] = 1
 
 
 def compose_wave(
@@ -262,6 +298,8 @@ def build_waves(
 ) -> list[bytes]:
     frames: list[bytes] = []
     n_letters = len(letters)
+    if n_letters == 0:
+        return hold(src, 6)
     steps = 24
     amplitude = 4
     phase_step = (2 * math.pi / n_letters) * 1.1
@@ -294,35 +332,25 @@ def write_frames_blob(frames: list[bytes], path: str, delay_ms: int = DELAY_MS) 
 
 
 def write_gif(frames: list[bytes], path: str, delay_ms: int = DELAY_MS) -> None:
+    if not frames:
+        return
     with tempfile.TemporaryDirectory() as tmp:
-        pngs = []
-        for i, frame in enumerate(frames):
-            raw = os.path.join(tmp, f"f{i:03d}.gray")
-            png = os.path.join(tmp, f"f{i:03d}.png")
-            with open(raw, "wb") as fh:
-                fh.write(frame)
-            subprocess.check_call(
-                [
-                    MAGICK,
-                    "-size",
-                    f"{W}x{H}",
-                    "-depth",
-                    "1",
-                    f"gray:{raw}",
-                    png,
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            pngs.append(png)
+        raw = os.path.join(tmp, "all.gray")
+        with open(raw, "wb") as fh:
+            fh.write(b"".join(frames))
         subprocess.check_call(
             [
                 MAGICK,
-                "-delay",
+                "-size",
+                f"{W}x{H}",
+                "-depth",
+                "1",
+                f"gray:{raw}",
+                "-set",
+                "delay",
                 str(max(1, delay_ms // 10)),
                 "-loop",
                 "0",
-                *pngs,
                 "-colors",
                 "2",
                 path,
