@@ -309,8 +309,12 @@ def send_feature(dev_path: str, payload: bytes) -> None:
 # --- frames ------------------------------------------------------------------------
 
 
+_INVERT_TABLE = bytes(range(255, -1, -1))
+_BIT_TO_ASCII = bytes([48] + [49] * 255)
+
+
 def invert_payload(payload: bytes) -> bytes:
-    return bytes(b ^ 0xFF for b in payload)
+    return payload.translate(_INVERT_TABLE)
 
 
 def load_static(invert: bool, path: str | None = None) -> bytes:
@@ -325,9 +329,11 @@ def load_static(invert: bool, path: str | None = None) -> bytes:
 
 
 def clamp_int(value: object, lo: int, hi: int, default: int) -> int:
+    if isinstance(value, bool):
+        return default
     try:
         number = int(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(lo, min(hi, number))
 
@@ -379,9 +385,11 @@ def take_opt(args: list[str], name: str) -> str | None:
 
 
 def sample_frames(frames: list[bytes], max_n: int) -> list[bytes]:
+    if max_n <= 0:
+        return []
     if len(frames) <= max_n:
         return frames
-    if max_n <= 1:
+    if max_n == 1:
         return [frames[0]]
     out = []
     last = len(frames) - 1
@@ -427,7 +435,12 @@ _NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirect)
 
 def fetch_url_to_tmp(url: str) -> str:
     parsed = urlparse(url)
-    if parsed.scheme != "https" or parsed.hostname not in IMPORT_URL_HOSTS or parsed.username or parsed.password:
+    try:
+        port = parsed.port
+    except ValueError:
+        raise SystemExit("url not allowed")
+    if (parsed.scheme != "https" or parsed.hostname not in IMPORT_URL_HOSTS
+            or port not in (None, 443) or parsed.username or parsed.password):
         raise SystemExit("url not allowed")
     ext = os.path.splitext(parsed.path)[1].lower()
     if ext not in {".gif", ".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
@@ -708,7 +721,7 @@ def write_preview(
     even with cache-busting URL tricks, so each revision gets its own name
     and the previous ones are dropped. Both are built in a private temporary
     folder inside out_dir and renamed into place."""
-    if not os.access(magick, os.X_OK):
+    if not frames or not os.access(magick, os.X_OK):
         return
     for old in glob.glob(os.path.join(out_dir, f"{base}*.png")) + glob.glob(os.path.join(out_dir, f"{base}*.gif")):
         try:
@@ -717,21 +730,21 @@ def write_preview(
             pass
     name = f"{base}-{preview_suffix}" if preview_suffix else base
     with tempfile.TemporaryDirectory(dir=out_dir, prefix=".preview-") as tmp:
-        pngs: list[str] = []
-        for i, payload in enumerate(frames):
-            raw = os.path.join(tmp, f"f{i:03d}.gray")
-            png = os.path.join(tmp, f"f{i:03d}.png")
-            with open(raw, "xb") as fh:
-                fh.write(payload)
-            subprocess.run([magick, "-size", f"{OLED_W}x{OLED_H}", "-depth", "1", f"gray:{raw}", png],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=30, check=True)
-            pngs.append(png)
+        raw = os.path.join(tmp, "all.gray")
+        png = os.path.join(tmp, "out.png")
         gif = os.path.join(tmp, "out.gif")
-        subprocess.run([magick, "-delay", str(max(1, delay_ms // 10)), "-loop", "0", *pngs, "-colors", "2", gif],
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=60, check=True)
-        os.replace(pngs[0], os.path.join(out_dir, name + ".png"))
+        with open(raw, "xb") as fh:
+            fh.write(b"".join(frames))
+        subprocess.run(
+            [magick, "-size", f"{OLED_W}x{OLED_H}", "-depth", "1", f"gray:{raw}",
+             "(", "-clone", "0", "-write", png, "+delete", ")",
+             "-set", "delay", str(max(1, delay_ms // 10)), "-loop", "0", "-colors", "2", gif],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=60, check=True,
+        )
+        os.chmod(png, 0o600)
+        os.chmod(gif, 0o600)
+        os.replace(png, os.path.join(out_dir, name + ".png"))
         os.replace(gif, os.path.join(out_dir, name + ".gif"))
 
 
@@ -787,8 +800,8 @@ class Frames:
     keys), not at full frame rate."""
 
     def __init__(self, frames: list[bytes], delay_s: float):
-        self.frames = frames
-        self.still = len(set(frames)) == 1
+        self.frames = frames or [bytes(PAYLOAD_BYTES)]
+        self.still = len(set(self.frames)) == 1
         self.tick = max(delay_s, STILL_RESEND_S) if self.still else delay_s
         self.idx = 0
 
@@ -875,18 +888,34 @@ class Canvas:
                     self.pix[yy * OLED_W + xx] = value
 
     def rect(self, x: int, y: int, w: int, h: int, fill: bool = True) -> None:
-        for yy in range(max(0, y), min(OLED_H, y + h)):
-            for xx in range(max(0, x), min(OLED_W, x + w)):
-                edge = yy in (y, y + h - 1) or xx in (x, x + w - 1)
-                if fill or edge:
-                    self.pix[yy * OLED_W + xx] = 1
+        if w <= 0 or h <= 0:
+            return
+        x0, x1 = max(0, x), min(OLED_W, x + w)
+        y0, y1 = max(0, y), min(OLED_H, y + h)
+        if x0 >= x1 or y0 >= y1:
+            return
+        span = x1 - x0
+        if fill:
+            ones = b"\x01" * span
+            for yy in range(y0, y1):
+                off = yy * OLED_W + x0
+                self.pix[off:off + span] = ones
+            return
+        top, bot = y, y + h - 1
+        left, right = x, x + w - 1
+        ones = b"\x01" * span
+        for yy in range(y0, y1):
+            row = yy * OLED_W
+            if yy == top or yy == bot:
+                self.pix[row + x0:row + x1] = ones
+            else:
+                if 0 <= left < OLED_W:
+                    self.pix[row + left] = 1
+                if 0 <= right < OLED_W:
+                    self.pix[row + right] = 1
 
     def pack(self) -> bytes:
-        out = bytearray(PAYLOAD_BYTES)
-        for i, v in enumerate(self.pix):
-            if v:
-                out[i >> 3] |= 0x80 >> (i & 7)
-        return bytes(out)
+        return int(self.pix.translate(_BIT_TO_ASCII), 2).to_bytes(PAYLOAD_BYTES, "big")
 
 
 class Labels:
@@ -1031,7 +1060,7 @@ class Info:
             "title": clean_label(raw.get("title"), 80),
             "artist": clean_label(raw.get("artist"), 60),
             "playing": raw.get("playing") is True,
-            "progress": float(progress) if isinstance(progress, (int, float)) and 0 <= progress <= 1 else -1.0,
+            "progress": float(progress) if not isinstance(progress, bool) and isinstance(progress, (int, float)) and 0 <= progress <= 1 else -1.0,
         }
         if media.get("title") != self.media.get("title"):
             self.scroll = 0
@@ -1063,7 +1092,7 @@ class Info:
         canvas.blit(date, (OLED_W - date[0]) // 2 + dx, top + big[1] + gap + dy)
 
     def read_stats(self, now: float) -> None:
-        if now - self.stats_at < 2.0:
+        if 0 <= now - self.stats_at < 2.0:
             return
         self.stats_at = now
         cur = cpu_times()
@@ -1223,21 +1252,40 @@ class Glyphs:
         """Blit a text() result with its cap height starting at row top."""
         canvas.blit(shape, x, top - self.cap_top, value)
 
+    def measure(self, text: str, tabular: bool = False) -> int:
+        self.load()
+        shapes = self.shapes or {}
+        x, joined = 0, False
+        for ch in text:
+            if ch == " ":
+                x, joined = x + self.space, False
+                continue
+            shape = shapes.get(ch)
+            if shape is None:
+                continue
+            cell = self.digit_w if tabular and ch.isdigit() else shape[0]
+            x += (self.gap if joined else 0) + cell
+            joined = True
+        return x
+
     def fit(self, text: str, width: int) -> str:
         """text cut to width at most: what the font can draw, a bracketed
         tail dropped first ("HASH (FLAVOR)" -> "HASH"), then characters off
         the end."""
         self.load()
+        if width <= 0:
+            return ""
+        shapes = self.shapes or {}
 
         def drawable(value: str) -> str:
-            return " ".join("".join(ch for ch in value if ch == " " or ch in (self.shapes or {})).split())
+            return " ".join("".join(ch for ch in value if ch == " " or ch in shapes).split())
 
         out = drawable(text)
-        if self.text(out)[0] > width:
+        if self.measure(out) > width:
             head = drawable(re.split(r"[(\[{]", text, maxsplit=1)[0])
             if head:
                 out = head
-        while out and self.text(out)[0] > width:
+        while out and self.measure(out) > width:
             out = out[:-1].rstrip()
         return out
 
