@@ -28,8 +28,10 @@ jobs:
       image: archlinux@sha256:82b1b08faae9d61e3e7e13d562f4d09114d939105b0d59ff34140f3bd418593a
     steps:
       - name: Install qt6-shadertools
+        # -Syu, not -Sy: new Qt packages on the image's old libraries is a
+        # partial upgrade, and qsb then fails to load (libcrypto.so.4).
         run: |
-          pacman -Sy --noconfirm qt6-shadertools
+          pacman -Syu --noconfirm qt6-shadertools
 
       # Pinned to a full commit SHA: a tag can be moved.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
