@@ -168,6 +168,52 @@ class StateCommands(unittest.TestCase):
         self.assertEqual(run("--render-text", "@/etc/hostname", "--out-dir", out).returncode, 0)
 
 
+class Downloads(unittest.TestCase):
+    def redirect(self, to):
+        handler = apply._OPENER.handlers
+        handler = next(h for h in handler if isinstance(h, apply.urllib.request.HTTPRedirectHandler))
+        request = apply.urllib.request.Request("https://www.nlog.us/content/steelseries/a.gif")
+        return handler.redirect_request(request, None, 301, "Moved", {}, to)
+
+    def test_a_redirect_is_followed_only_on_the_library_itself(self):
+        moved = self.redirect("https://www.nlog.us/media/abc.gif")
+        self.assertIsNotNone(moved, "the library's files answer 301 to /media/")
+        self.assertEqual(moved.full_url, "https://www.nlog.us/media/abc.gif")
+        for bad in ("http://www.nlog.us/media/abc.gif", "https://evil.example/a.gif",
+                    "https://127.0.0.1/a.gif", "https://www.nlog.us:8443/a.gif"):
+            self.assertIsNone(self.redirect(bad), bad)
+
+
+@unittest.skipUnless(HAVE_MAGICK, "needs ImageMagick")
+class ImportSpeed(unittest.TestCase):
+    def speed(self, delays, cap=None):
+        folder = tempfile.mkdtemp(prefix="oled-gif-")
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        src = os.path.join(folder, "in.gif")
+        args = [apply.MAGICK, "-size", "128x40"]
+        for i, ticks in enumerate(delays):
+            args += ["(", "-delay", str(ticks), "xc:" + ("white" if i % 2 else "black"), ")"]
+        subprocess.run(args + [src], check=True, capture_output=True)
+        out = os.path.join(folder, "out")
+        import contextlib, io
+        real = apply.MAX_IMPORT_FRAMES
+        apply.MAX_IMPORT_FRAMES = cap or real
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                apply.import_image(src, out)
+        finally:
+            apply.MAX_IMPORT_FRAMES = real
+        frames, delay = apply.load_frames(False, os.path.join(out, "custom.frames"))
+        self.assertEqual(apply.have_files(out)["customDelayMs"], round(delay * 1000))
+        return len(frames), round(delay * 1000)
+
+    def test_dropped_frames_keep_their_time(self):
+        self.assertEqual(self.speed([10] * 8, cap=4), (4, 200))
+
+    def test_a_long_first_frame_does_not_slow_the_whole_gif(self):
+        self.assertEqual(self.speed([100] + [5] * 9), (10, 145))
+
+
 def fake_labels():
     """Every string is w x 7 of vertical stripes, w = 6 per character:
     deterministic, no magick needed, and a scroll shows."""

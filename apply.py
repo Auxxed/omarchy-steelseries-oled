@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import errno
 import glob
+import http.client
 import json
 import math
 import os
@@ -70,7 +71,7 @@ MAX_STDIN_LINE = 8192
 DEFAULT_DELAY_S = 0.10
 OLED_W, OLED_H = 128, 40
 MAX_IMPORT_BYTES = 40 * 1024 * 1024
-MAX_IMPORT_FRAMES = 96
+MAX_IMPORT_FRAMES = 480
 MAX_SETTINGS_BYTES = 512 * 1024
 DRAWING_HEX_CHARS = PAYLOAD_BYTES * 2
 MAGICK = "/usr/bin/magick"
@@ -190,7 +191,7 @@ def frames_blob(frames: list[bytes], delay_ms: int) -> bytes:
     return FRAMES_MAGIC + struct.pack("<HH", len(frames), delay_ms) + b"".join(frames)
 
 
-def have_files(out_dir: str) -> dict[str, bool]:
+def have_files(out_dir: str) -> dict[str, object]:
     def regular(name: str) -> bool:
         try:
             st = os.lstat(os.path.join(out_dir, name))
@@ -198,7 +199,19 @@ def have_files(out_dir: str) -> dict[str, bool]:
             return False
         return stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid()
 
-    return {"custom": regular("custom.frames"), "text": regular("text.frames"), "drawing": regular("drawing.hex")}
+    have: dict[str, object] = {"custom": regular("custom.frames"), "text": regular("text.frames"),
+                               "drawing": regular("drawing.hex")}
+    if have["custom"]:
+        # The imported gif's own speed, to go back to after another screen.
+        try:
+            blob = read_bounded(os.path.join(out_dir, "custom.frames"), MAX_FRAMES_BYTES, owned=True)
+        except OSError:
+            blob = b""
+        if len(blob) >= FRAMES_HEADER and blob[:8] == FRAMES_MAGIC:
+            delay_ms = struct.unpack_from("<HH", blob, 8)[1]
+            if delay_ms:
+                have["customDelayMs"] = delay_ms
+    return have
 
 
 def read_state(path: str, limit: int) -> int:
@@ -404,7 +417,9 @@ def magick_or_exit(why: str) -> str:
     return MAGICK
 
 
-def gif_delay_ms(src: str) -> int:
+def gif_delay_ms(src: str) -> float:
+    """The mean time a source frame is shown, or 0 when none is timed. The mean,
+    not the first frame: many gifs hold their first frame much longer."""
     if not os.access(MAGICK, os.X_OK):
         return 0
     try:
@@ -415,39 +430,53 @@ def gif_delay_ms(src: str) -> int:
         ).stdout.decode("ascii", "replace")
     except (OSError, subprocess.SubprocessError):
         return 0
-    ticks = [int(line) for line in out.split()[:4096] if line.isdigit() and int(line) > 0]
-    if not ticks:
+    ticks = [int(line) for line in out.split()[:4096] if line.isdigit()]
+    if not any(ticks):
         return 0
-    return max(50, min(500, ticks[0] * 10))
+    # Like browsers, a delay of 0 or 1 tick plays as 100 ms.
+    return sum(t * 10 if t > 1 else 100 for t in ticks) / len(ticks)
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    # The host/scheme allowlist below only re-runs on the URL we built; a
-    # redirect response would hand urlopen's default handler a new URL that
-    # never sees that check, which is exactly how an allowlisted host could
-    # point the fetch at an internal address. Refuse every redirect instead.
-    def redirect_request(self, *args, **kwargs):
-        return None
+def url_allowed(url: str) -> bool:
+    """https on the gif library's own host, and nothing else."""
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError:
+        return False
+    return (parsed.scheme == "https" and parsed.hostname in IMPORT_URL_HOSTS
+            and port in (None, 443) and not parsed.username and not parsed.password)
 
 
-_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirect)
+class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
+    # The library moves its files (they now answer 301 to /media/...), so a
+    # redirect is followed, but only to a URL that passes the same check as the
+    # one we built: an allowlisted host can't point the fetch anywhere else.
+    max_redirections = 3
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not url_allowed(newurl):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SameHostRedirect)
 
 
 def fetch_url_to_tmp(url: str) -> str:
-    parsed = urlparse(url)
-    try:
-        port = parsed.port
-    except ValueError:
+    if not url_allowed(url):
         raise SystemExit("url not allowed")
-    if (parsed.scheme != "https" or parsed.hostname not in IMPORT_URL_HOSTS
-            or port not in (None, 443) or parsed.username or parsed.password):
-        raise SystemExit("url not allowed")
-    ext = os.path.splitext(parsed.path)[1].lower()
+    ext = os.path.splitext(urlparse(url).path)[1].lower()
     if ext not in {".gif", ".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
         ext = ".gif"
     req = urllib.request.Request(url, headers={"User-Agent": "omarchy-steelseries-oled"})
-    with _NO_REDIRECT_OPENER.open(req, timeout=15) as resp:
-        data = resp.read(MAX_IMPORT_BYTES + 1)
+    try:
+        with _OPENER.open(req, timeout=15) as resp:
+            data = resp.read(MAX_IMPORT_BYTES + 1)
+    except (OSError, http.client.HTTPException) as exc:
+        # One line for the panel, not a traceback.
+        code = getattr(exc, "code", None)
+        raise SystemExit("could not download the gif" + (f" (HTTP {code})" if code else ""))
     if len(data) > MAX_IMPORT_BYTES:
         raise SystemExit("file too large")
     tmp_dir = tempfile.mkdtemp(prefix="steelseries-oled-")
@@ -684,8 +713,11 @@ def import_image(
     if len(raw) < PAYLOAD_BYTES or len(raw) % PAYLOAD_BYTES != 0:
         raise SystemExit("could not convert image")
     frames = [raw[i : i + PAYLOAD_BYTES] for i in range(0, len(raw), PAYLOAD_BYTES)]
+    source_count = len(frames)
     frames = sample_frames(frames, MAX_IMPORT_FRAMES)
-    delay_ms = gif_delay_ms(dest_source) or int(DEFAULT_DELAY_S * 1000)
+    # Dropped frames keep their time, so a long gif doesn't play fast.
+    per_frame = gif_delay_ms(dest_source) or DEFAULT_DELAY_S * 1000
+    delay_ms = max(50, min(500, round(per_frame * source_count / len(frames))))
     if delay_scale:
         delay_ms = clamp_int(round(delay_ms * delay_scale), 50, 500, delay_ms)
     save_animation(out_dir, "custom", frames, delay_ms, frames[0])

@@ -362,8 +362,8 @@ through. The shell never touches those files itself: it asks `apply.py`
 `--have`), always run as `/usr/bin/python3 -I` with absolute program paths,
 and collects helper output a chunk at a time up to a cap. A still drawing
 streams to the keyboard through the helper's stdin rather than a file. The
-only network fetch is the GIF library: HTTPS to `www.nlog.us` only, no
-redirects, 40 MB at most. The Peak takeover reads QuickPuff's local socket
+only network fetch is the GIF library: HTTPS to `www.nlog.us` only (a
+redirect is followed only when it stays there), 40 MB at most. The Peak takeover reads QuickPuff's local socket
 (`$XDG_RUNTIME_DIR/quickpuff.sock`, or `$QUICKPUFF_SOCKET`) and only ever
 asks it for `status`. The socket file and the process behind it must both be
 yours. A line over 1 MiB, or anything that isn't a JSON reply or event,

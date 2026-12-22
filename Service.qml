@@ -177,6 +177,10 @@ Item {
   property bool invert: false
   property int threshold: 50
   property int delayMs: 100
+  // The imported gif's speed, which the other screens' speeds must not
+  // replace: as last set, and (before that was saved) as its file says.
+  property int customDelayMs: 0
+  property int customFileDelayMs: 0
   property string sourceLabel: "Omarchy"
   // The last import's name, kept apart from sourceLabel (which follows the
   // preset), so going back to the custom GIF shows its name again.
@@ -252,6 +256,8 @@ Item {
     { file: "Lkc25Tp.gif", name: "Watching Eye" }
   ]
   property bool keepDelayOnImport: false
+  // Contrast moved again while an import was running: apply it afterwards.
+  property bool reimportQueued: false
 
   readonly property string home: Quickshell.env("HOME") || ""
   readonly property string stateHome: Quickshell.env("XDG_STATE_HOME") || (home + "/.local/state")
@@ -682,6 +688,10 @@ Item {
 
   function reimportSaved() {
     if (!hasCustom && sourceFile === "") return
+    if (importProcess.running) {
+      reimportQueued = true
+      return
+    }
     keepDelayOnImport = true
     importImage(customSource)
   }
@@ -718,6 +728,7 @@ Item {
       sourceLabel = infoLabels[name.slice(5)]
     } else if (name === "custom") {
       sourceLabel = customLabel || "Custom"
+      delayMs = customDelayMs || customFileDelayMs || 100
     }
     lastError = ""
     if (settingsLoaded) scheduleSave()
@@ -1158,6 +1169,7 @@ Item {
     var next = Math.max(50, Math.min(500, Math.round(Number(value))))
     if (next === delayMs) return
     delayMs = next
+    if (isCustom) customDelayMs = next
     if (settingsLoaded) scheduleSave()
     if (enabled) startWatch()
   }
@@ -1263,6 +1275,7 @@ Item {
     var saveSeq = 1
     var saveId = ""
     var custLabel = ""
+    var custDelay = 0
     if (raw && String(raw).trim() !== "") {
       try {
         var obj = JSON.parse(raw)
@@ -1287,6 +1300,7 @@ Item {
           sleepMin = Math.round(Number(obj.sleepMinutes))
         if (obj && obj.threshold !== undefined) thr = Math.max(5, Math.min(95, Math.round(Number(obj.threshold))))
         if (obj && obj.delayMs !== undefined) delay = Math.max(50, Math.min(500, Math.round(Number(obj.delayMs))))
+        if (obj && Number(obj.customDelayMs) > 0) custDelay = Math.max(50, Math.min(500, Math.round(Number(obj.customDelayMs))))
         if (obj && obj.sourceFile) srcFile = String(obj.sourceFile)
         if (obj && obj.text) txt = String(obj.text)
         if (obj && obj.textStyle && isTextStyle(String(obj.textStyle))) txtStyle = String(obj.textStyle)
@@ -1329,6 +1343,7 @@ Item {
     drawPreviewStale = dRev === 0
     threshold = thr
     delayMs = delay
+    customDelayMs = custDelay || (nextPreset === "custom" ? delay : 0)
     sourceFile = srcFile
     customText = txt
     textStyle = txtStyle
@@ -1390,6 +1405,7 @@ Item {
       drawPreviewRev: drawPreviewRev,
       threshold: threshold,
       delayMs: delayMs,
+      customDelayMs: customDelayMs,
       sourceFile: sourceFile,
       text: customText,
       textStyle: textStyle,
@@ -1477,6 +1493,8 @@ Item {
       if (!msg || typeof msg !== "object") return
       root.hasCustom = msg.custom === true
       root.hasText = msg.text === true
+      if (Number(msg.customDelayMs) > 0)
+        root.customFileDelayMs = Math.max(50, Math.min(500, Math.round(Number(msg.customDelayMs))))
     }
   }
 
@@ -1719,6 +1737,10 @@ Item {
       var out = root.takeOutput(importProcess)
       var err = importProcess.errBuf.trim()
       importProcess.errBuf = ""
+      if (root.reimportQueued) {
+        root.reimportQueued = false
+        Qt.callLater(function() { if (root && !root.stopping && root.isCustom) root.reimportSaved() })
+      }
       if (code !== 0) {
         root.keepDelayOnImport = false
         root.lastError = (err !== "" ? err : (root.pendingKind === "text" ? "Could not render text" : "Could not import image")).slice(0, 200)
@@ -1738,17 +1760,26 @@ Item {
         root.setPreset("text")
         return
       }
-      var label = root.sourceLabel !== "" ? root.sourceLabel : "Custom"
+      // A re-import (contrast) keeps the gif's own name and speed.
+      var again = root.keepDelayOnImport
+      var label = (again ? root.customLabel : root.sourceLabel) || "Custom"
       var srcFile = root.sourceFile
-      var delay = root.delayMs
+      var delay = again ? (root.customDelayMs || root.delayMs) : root.delayMs
       try {
         var msg = JSON.parse(out.trim())
-        if (msg && msg.label && !root.keepDelayOnImport) label = String(msg.label)
+        if (msg && msg.label && !again) label = String(msg.label)
         if (msg && msg.source) srcFile = String(msg.source)
-        if (msg && msg.delay_ms && !root.keepDelayOnImport)
+        if (msg && msg.delay_ms && !again)
           delay = Math.max(50, Math.min(500, Math.round(Number(msg.delay_ms))))
       } catch (e) {}
       root.keepDelayOnImport = false
+      // Another screen was picked while the contrast was being redone: it stays.
+      if (again && !root.isCustom) {
+        root.customPreviewRev = root.pendingPreviewSuffix
+        if (root.settingsLoaded) root.scheduleSave()
+        return
+      }
+      root.customDelayMs = delay
       root.peakActive = false
       root.dismissGuest()
       root.preset = "custom"
@@ -1797,6 +1828,7 @@ Item {
     // Renders text in the current text style and shows it.
     function text(value: string): string {
       if (String(value || "").trim() === "") return "empty"
+      if (root.importBusy || root.pickBusy) return "busy"
       root.setCustomText(value)
       return "rendering"
     }
